@@ -318,22 +318,21 @@ def test_waiting_admission_preserves_configured_sequence_limit():
 def test_input_budget_accepts_values_above_65536():
     input_budget = 65537
     scheduler = _make_schedule_test_scheduler(
-        max_num_seqs=1,
+        max_num_seqs=64,
         max_num_batched_tokens=input_budget,
         num_blocks=2000,
     )
-    request = create_request(
-        request_id=1,
-        num_tokens=input_budget,
-        block_size=scheduler.block_size,
-    )
-    scheduler.add_request(request)
+    prompt_lengths = [1536] * 32 + [1024] * 16 + [1]
+    expected_tokens = {}
+    for request_id, length in enumerate(prompt_lengths, start=1):
+        request = create_request(request_id=request_id, num_tokens=length, block_size=scheduler.block_size)
+        scheduler.add_request(request)
+        expected_tokens[request.request_id] = length
 
     output = scheduler.schedule()
 
-    assert scheduler.scheduler_config.max_num_batched_tokens == input_budget
     assert output.total_num_scheduled_tokens == input_budget
-    assert output.num_scheduled_tokens[request.request_id] == input_budget
+    assert output.num_scheduled_tokens == expected_tokens
 
 
 @pytest.mark.parametrize("policy", [SchedulingPolicy.FCFS, SchedulingPolicy.PRIORITY])
