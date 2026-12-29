@@ -291,10 +291,49 @@ def test_recompute_scheduler_variants_keep_offload_preemption():
     assert issubclass(AsyncDyntraLBRecomputeScheduler, DyntraLBPolicyMixin)
 
 
-def _make_schedule_test_scheduler():
-    config = make_dyntra_test_config()
+def _make_schedule_test_scheduler(*, max_num_seqs=16, max_num_batched_tokens=1024, num_blocks=10000):
+    config = make_dyntra_test_config(
+        max_num_seqs=max_num_seqs,
+        max_num_batched_tokens=max_num_batched_tokens,
+    )
     config.kv_transfer_config = None
-    return create_dyntra_lb_scheduler(config, scheduler_cls=RecomputeScheduler)
+    return create_dyntra_lb_scheduler(config, scheduler_cls=RecomputeScheduler, num_blocks=num_blocks)
+
+
+def test_waiting_admission_preserves_configured_sequence_limit():
+    scheduler = _make_schedule_test_scheduler(max_num_seqs=48, max_num_batched_tokens=4096)
+    requests = [create_request(request_id=i, num_tokens=1) for i in range(1, 50)]
+    for request in requests:
+        scheduler.add_request(request)
+
+    output = scheduler.schedule()
+
+    assert scheduler.max_num_active_reqs == 48
+    assert len(scheduler.running) == 48
+    assert len(scheduler.waiting) == 1
+    assert len(output.num_scheduled_tokens) == 48
+    assert len(scheduler.running) <= scheduler.max_num_active_reqs
+
+
+def test_input_budget_accepts_values_above_65536():
+    input_budget = 65537
+    scheduler = _make_schedule_test_scheduler(
+        max_num_seqs=1,
+        max_num_batched_tokens=input_budget,
+        num_blocks=2000,
+    )
+    request = create_request(
+        request_id=1,
+        num_tokens=input_budget,
+        block_size=scheduler.block_size,
+    )
+    scheduler.add_request(request)
+
+    output = scheduler.schedule()
+
+    assert scheduler.scheduler_config.max_num_batched_tokens == input_budget
+    assert output.total_num_scheduled_tokens == input_budget
+    assert output.num_scheduled_tokens[request.request_id] == input_budget
 
 
 @pytest.mark.parametrize("policy", [SchedulingPolicy.FCFS, SchedulingPolicy.PRIORITY])
